@@ -1,0 +1,54 @@
+# Rebuilds Cargo.lock on GitHub Actions for dependency bumps, so nobody runs
+# cargo on their own machine to update it. Run it by hand with the bumps;
+# it builds and tests the result, then uploads Cargo.toml and Cargo.lock as
+# the "lockfiles" artifact to commit together with any code the bump needs.
+name: Lockfiles
+
+on:
+  workflow_dispatch:
+    inputs:
+      bumps:
+        description: "Space-separated <crate>@<version>, for example ratatui@0.30 (empty: only bring Cargo.lock up to date)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: '1.99.0'
+
+jobs:
+  cargo-lock:
+    name: Cargo.lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install ${{ env.RUST_VERSION }}
+      # Each bump keeps the crate's features; nothing in the input reaches a
+      # shell unchecked.
+      - name: Apply the bumps
+        env:
+          BUMPS: ${{ inputs.bumps }}
+        run: |
+          for bump in $BUMPS; do
+            [[ "$bump" =~ ^[a-z0-9_-]+@[0-9][0-9.]*$ ]] || { echo "Not <crate>@<version>: $bump"; exit 1; }
+            rustup run "$RUST_VERSION" cargo add "$bump"
+          done
+      - name: Update Cargo.lock
+        run: rustup run "$RUST_VERSION" cargo update --workspace
+      - name: What changed
+        run: git status --short && git diff --stat
+      - name: Upload the lockfiles
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lockfiles
+          path: |
+            Cargo.toml
+            Cargo.lock
+          retention-days: 7
+      - name: Test
+        run: rustup run "$RUST_VERSION" cargo test --locked
